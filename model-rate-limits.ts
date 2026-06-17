@@ -6,16 +6,16 @@
  * model and falls back to the next available model in the tier chain.
  *
  * Config files (merged, project takes precedence):
- *   ~/.pi/model-rate-limits.json   (global)
- *   <cwd>/.pi/model-rate-limits.json  (project-local)
+ * ~/.pi/model-rate-limits.json   (global)
+ * <cwd>/.pi/model-rate-limits.json  (project-local)
  *
  * Usage:
- *   /mrl status        Show rate-limit status for all models
- *   /mrl reset         Reset all counters and cooldowns
- *   /mrl list          List tiers and configured models
- *   /mrl swap          Manually advance to the next model
- *   /mrl cooldown      Show current cooldown status
- *   /mrl help          Show help
+ * /mrl status         Show rate-limit status for all models
+ * /mrl reset          Reset all counters and cooldowns
+ * /mrl list           List tiers and configured models
+ * /mrl swap           Manually advance to the next model
+ * /mrl cooldown       Show current cooldown status
+ * /mrl help           Show help
  *
  * When a 429 is detected, the extension swaps to the next model in the
  * preference chain and notifies the user.
@@ -129,8 +129,6 @@ function loadConfig(cwd: string): AppConfig {
   const global = loadOne(globalPath);
   const project = loadOne(projectPath);
 
-  // Project tiers go first (higher priority in fallback chain)
-  // Then global tiers. Overrides are merged (project wins).
   return {
     tiers: [
       ...(project?.tiers ?? []),
@@ -170,12 +168,13 @@ function findModel(ctx: ExtensionContext, provider: string, id: string): Model<A
 
 /**
  * Find the next available model, skipping rate-limited / cooled-down ones.
+ * If currentKey is provided, that specific model will be skipped (used for fallback swaps).
  */
 function pickNext(
   ctx: ExtensionContext,
   cfg: AppConfig,
   st: MrlState,
-  currentKey: string
+  currentKey: string | null
 ): { provider: string; id: string } | null {
   const now = nowMs();
 
@@ -187,7 +186,7 @@ function pickNext(
       const id = spec.slice(slash + 1);
       const key = mkKey(provider, id);
 
-      if (key === currentKey) continue;
+      if (currentKey && key === currentKey) continue;
 
       // Check cooldown
       const cd = st.cooldowns.get(key);
@@ -284,7 +283,7 @@ function refreshDayCounters(st: MrlState) {
 }
 
 /**
- * Check if the active model's cooldown expired and try to restore it.
+ * Check if a higher-priority preferred tier model has recovered from its cooldown.
  */
 function tryRestore(
   pi: ExtensionAPI,
@@ -294,17 +293,20 @@ function tryRestore(
 ): boolean {
   if (!st.activeModelKey) return false;
 
-  const cd = st.cooldowns.get(st.activeModelKey);
-  if (!cd || cd.expiresAt <= nowMs()) {
-    // Cooldown expired — try to find a better model
-    const next = pickNext(ctx, cfg, st, st.activeModelKey);
-    if (next) {
-      const model = findModel(ctx, next.provider, next.id);
+  // Scan from the top of the tier list to find the absolute best available healthy model right now
+  const bestAvailable = pickNext(ctx, cfg, st, null);
+  
+  if (bestAvailable) {
+    const bestKey = mkKey(bestAvailable.provider, bestAvailable.id);
+    
+    // Only perform a swap if the best available model is DIFFERENT from our currently active fallback model
+    if (bestKey !== st.activeModelKey) {
+      const model = findModel(ctx, bestAvailable.provider, bestAvailable.id);
       if (model) {
         pi.setModel(model);
-        st.activeModelKey = mkKey(next.provider, next.id);
+        st.activeModelKey = bestKey;
         ctx.ui.notify(
-          `[mrl] Cooldown expired, restored → ${st.activeModelKey}`,
+          `[mrl] Preferred model available, restored → ${st.activeModelKey}`,
           "info"
         );
         return true;
@@ -386,16 +388,12 @@ function cmdStatus(ctx: ExtensionContext, cfg: AppConfig, st: MrlState) {
       const mc = cnt ? cleanMinute(cnt.minuteRequests).length : 0;
       const dc = cnt ? cnt.dayCount : 0;
       lines.push(
-        `${prefix} ${spec}  — ${mc}/${lim.requestsPerMinute < Infinity ? lim.requestsPerMinute : "∞"} min, ${dc}/${lim.requestsPerDay < Infinity ? lim.requestsPerDay : "∞"} day`
+        `${prefix} ${spec} — ${mc}/${lim.requestsPerMinute < Infinity ? lim.requestsPerMinute : "∞"} min, ${dc}/${lim.requestsPerDay < Infinity ? lim.requestsPerDay : "∞"} day`
       );
     }
   }
 
   ctx.ui.notify(lines.join("\n"), "info");
-}
-
-function cmdReset(ctx: ExtensionContext) {
-  // Handled via closure below
 }
 
 function cmdList(ctx: ExtensionContext, cfg: AppConfig) {
@@ -412,7 +410,7 @@ function cmdList(ctx: ExtensionContext, cfg: AppConfig) {
   for (let i = 0; i < cfg.tiers.length; i++) {
     const tier = cfg.tiers[i];
     lines.push(t.fg("accent", `  Tier ${i + 1}: ${tier.name}`));
-    lines.push(t.fg("dim", `    ${tier.models.join(", ")}`));
+    lines.push(t.fg("dim", `     ${tier.models.join(", ")}`));
   }
 
   if (cfg.modelOverrides && Object.keys(cfg.modelOverrides).length > 0) {
@@ -467,12 +465,12 @@ function cmdHelp(ctx: ExtensionContext) {
   const lines = [
     t.fg("accent", "=== Model Rate-Limit Commands ==="),
     "",
-    t.fg("dim", "/mrl status        — Show rate-limit status for all models"),
-    t.fg("dim", "/mrl reset         — Reset all counters and cooldowns"),
-    t.fg("dim", "/mrl list          — List tiers and overrides"),
-    t.fg("dim", "/mrl swap          — Manually swap to the next model"),
-    t.fg("dim", "/mrl cooldown      — Show cooldown status"),
-    t.fg("dim", "/mrl help          — Show this help"),
+    t.fg("dim", "/mrl status         — Show rate-limit status for all models"),
+    t.fg("dim", "/mrl reset          — Reset all counters and cooldowns"),
+    t.fg("dim", "/mrl list           — List tiers and overrides"),
+    t.fg("dim", "/mrl swap           — Manually swap to the next model"),
+    t.fg("dim", "/mrl cooldown       — Show cooldown status"),
+    t.fg("dim", "/mrl help           — Show this help"),
     "",
     t.fg("dim", "When a 429 is detected, the extension automatically swaps to the"),
     "next available model in the tier chain.",
@@ -525,17 +523,10 @@ export default function modelRateLimitsExtension(pi: ExtensionAPI) {
   });
 
   // ------------------------------------------------------------------------
-  // model_select — track active model, clear cooldown on old model
+  // model_select — track active model (cooldowns are NOT deleted here)
   // ------------------------------------------------------------------------
   pi.on("model_select", async (event, ctx) => {
     const newKey = mkKey(event.model.provider, event.model.id);
-    const oldKey = event.previousModel
-      ? mkKey(event.previousModel.provider, event.previousModel.id)
-      : null;
-
-    if (oldKey) {
-      st.cooldowns.delete(oldKey);
-    }
 
     st.activeModelKey = newKey;
     ensureCounters(st, newKey);
@@ -544,9 +535,6 @@ export default function modelRateLimitsExtension(pi: ExtensionAPI) {
 
   // ------------------------------------------------------------------------
   // after_provider_response — detect 429
-  // The model used is the currently active model (tracked via model_select
-  // and session_start). When a 429 arrives, we attribute it to the active
-  // model and attempt a swap.
   // ------------------------------------------------------------------------
   pi.on("after_provider_response", async (event, ctx) => {
     if (event.status !== 429) return;
@@ -555,7 +543,6 @@ export default function modelRateLimitsExtension(pi: ExtensionAPI) {
 
     const key = st.activeModelKey;
 
-    // Record the request
     ensureCounters(st, key);
     const cnt = st.counters.get(key)!;
     cnt.minuteRequests.push(nowMs());
