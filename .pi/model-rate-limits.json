@@ -1,0 +1,36 @@
+{
+  "tiers": [
+    {
+      "name": "Primary",
+      "models": [
+        "local-llm:qwen3.6:35b"
+      ]
+    },
+    {
+      "name": "Secondary",
+      "models": [
+        "google/gemini-3.1-flash-lite"
+      ]
+    },
+    {
+      "name": "Fallback",
+      "models": [
+        "google/gemini-3.5-flash"
+      ]
+    }
+  ],
+  "defaultRateLimits": {
+    "requestsPerMinute": 300,
+    "requestsPerDay": 50000
+  },
+  "modelOverrides": {
+    "google/gemini-3.5-flash": {
+      "requestsPerMinute": 5,
+      "requestsPerDay": 20
+    },
+    "google/gemini-3.1-flash-lite": {
+      "requestsPerMinute": 15,
+      "requestsPerDay": 500
+    }
+  }
+}
